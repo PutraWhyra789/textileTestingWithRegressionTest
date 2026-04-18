@@ -1,205 +1,275 @@
-Laravel Feature Development   Tech Pack Management System
-Anchor User Story
-As a vendor, I want to view the tech pack, so that I understand product requirements before creating a sample.
-Field: Value
-Priority: High
-Estimate: 3 SP
+# skill.md — Air Permeability Test System (Journey 1)
 
+---
 
-1. System Architecture & Flow
-1.1 Sequence Flow: Viewing Tech Packs
-This flow ensures that vendors only proceed with sample creation if the data is finalized, while still providing visibility for draft stages.
-Main Flow:
-Vendor requests the Tech Pack page via tech_pack_id.
-System invokes TechPackService to fetch the record.
-System validates if status is AVAILABLE or FINALIZED.
-System fetches related Design, Measurements, and BOM (Bill of Materials).
-Vendor views the complete technical details.
-Failure/Edge Flows:
-F1 (Not Found): System returns a 404 NOT FOUND error.
-F2 (Incomplete): If status is DRAFT or INCOMPLETE, the system renders a 200 response with a Warning Banner: "Tech Pack is not finalized." Content remains visible but read-only.
-F3 (Missing Records): If specific sections (e.g., BOM) are missing, the system renders an empty state for that section rather than throwing an error.
-1.2 Class Diagram & Relationships
-The system utilizes UUIDs for all identifiers to ensure data integrity across fashion supply chain integrations.
-TechPack: The central aggregate root.
-1:1 with Design (visual specs).
-1:N with Measurement (size grading: chest, waist, hip).
-1:N with BOM (material line items).
-Vendor: The external actor who interacts with the Tech Pack.
-Sample: Created by a Vendor (1:N) based on a specific Tech Pack (N:1).
+## 1. OVERVIEW
 
-2· Database Design & Infrastructure
-2.1 Reproducible Environment (Docker)
-To ensure every developer works in an identical environment with native UUID and Decimal precision support, this project uses Docker.
+A Laravel web app that digitizes the ISO 9237 Air Permeability Test workflow.
+It handles parameter input, calculates AP values, classifies fabric, evaluates
+Pass/Fail against optional spec targets, tracks test history per session, and
+exports results as TXT or CSV.
 
-docker-compose.yml
+**Actors:** QC Technician, Lab Manager, Researcher
 
-YAML
+---
+
+## 2. INPUTS
+
+### Parameter Form
+
+| Field         | Type    | Default  | Validation                                   |
+|---------------|---------|----------|----------------------------------------------|
+| sample_name   | string  | —        | required, max:150                            |
+| test_area     | decimal | 20.00    | required, numeric, gt:0                      |
+| pressure      | decimal | 100.00   | required, numeric, gt:0                      |
+| airflow_rate  | decimal | —        | required, numeric, gt:0                      |
+| airflow_unit  | enum    | mm_per_s | required, in:mm_per_s,l_per_min,ml_per_s     |
+
+### Specification Target (optional, Lab Manager only)
+
+| Field    | Validation                       |
+|----------|----------------------------------|
+| spec_min | nullable, numeric, gt:0          |
+| spec_max | nullable, numeric, gt:spec_min   |
+
+---
+
+## 3. OUTPUTS
+
+| Output               | Description                                              |
+|----------------------|----------------------------------------------------------|
+| ap_value_mms         | AP in mm/s, 2 decimal places                             |
+| formula_substitution | e.g. "AP = (120 × 167) / 20 = 1002.00 mm/s"             |
+| classification       | Very Dense / Dense / Medium / Open / Very Open           |
+| pass_fail_status     | PASS / FAIL / NO_TARGET_SPECIFICATION                    |
+| history records      | Per-session list of all test results                     |
+| export file          | .txt or .csv of session history                          |
+
+---
+
+## 4. BUSINESS RULES
+
+- All 5 parameter fields required before Calculate runs; inputs must be > 0.
+- Unit conversion: L/min → mL/s before applying formula.
+- Formula: `AP = (Q × 167) / A` (ISO 9237), result rounded to 2 decimal places.
+- Classification assigned automatically from predefined AP ranges (not editable).
+- Spec target is optional. If absent, status shows NO_TARGET_SPECIFICATION.
+- History auto-saves after each calculation, scoped to session_id.
+- Export disabled if session has 0 history records.
+- Pass/Fail result is locked after evaluation (no manual override).
+
+### Classification Ranges
+
+| Label      | AP Range (mm/s) |
+|------------|-----------------|
+| Very Dense | 0.00 – 20.00    |
+| Dense      | 20.01 – 80.00   |
+| Medium     | 80.01 – 200.00  |
+| Open       | 200.01 – 500.00 |
+| Very Open  | > 500.00        |
+
+---
+
+## 5. ARCHITECTURE
+
+### Directory Structure
+
+```
+app/
+├── Http/
+│   ├── Controllers/AirPermeability/
+│   │   ├── TestParameterController.php
+│   │   ├── SpecificationController.php
+│   │   ├── TestHistoryController.php
+│   │   └── ExportReportController.php
+│   ├── Requests/AirPermeability/
+│   │   ├── StoreTestParameterRequest.php
+│   │   ├── StoreSpecificationRequest.php
+│   │   └── ExportReportRequest.php
+│   └── Resources/AirPermeability/
+│       ├── TestResultResource.php
+│       └── TestHistoryResource.php
+├── Models/
+│   ├── TestSession.php
+│   ├── TestParameter.php
+│   ├── TestResult.php
+│   ├── FabricClassification.php
+│   ├── SpecificationTarget.php
+│   ├── PassFailEvaluation.php
+│   ├── TestHistory.php
+│   └── ExportReport.php
+├── Services/AirPermeability/
+│   ├── AirPermeabilityService.php
+│   ├── UnitConversionService.php
+│   ├── FabricClassificationService.php
+│   ├── SpecificationEvaluatorService.php
+│   └── ReportExporterService.php
+└── Enums/
+    ├── AirflowUnit.php
+    ├── FabricClassificationLabel.php
+    └── PassFailStatus.php
+
+database/migrations/
+├── create_test_sessions_table.php
+├── create_test_parameters_table.php
+├── create_fabric_classifications_table.php
+├── create_test_results_table.php
+├── create_specification_targets_table.php
+├── create_pass_fail_evaluations_table.php
+├── create_test_histories_table.php
+└── create_export_reports_table.php
+```
+
+### API Routes
+
+```
+POST   /api/air-permeability/sessions
+POST   /api/air-permeability/sessions/{session}/parameters
+POST   /api/air-permeability/sessions/{session}/calculate
+POST   /api/air-permeability/sessions/{session}/specifications
+GET    /api/air-permeability/sessions/{session}/history
+DELETE /api/air-permeability/sessions/{session}/history
+POST   /api/air-permeability/sessions/{session}/export
+```
+
+### Core Services
+
+**AirPermeabilityService** — runs `AP = (Q × 167) / A`, delegates to
+UnitConversionService and FabricClassificationService, persists TestResult
+and auto-creates a TestHistory entry.
+
+**UnitConversionService** — converts L/min → mL/s; mm/s and mL/s pass through.
+
+**FabricClassificationService** — queries `fabric_classifications` table for
+the matching AP range, falls back to `very_open` for values above all ranges.
+
+**SpecificationEvaluatorService** — returns PASS, FAIL, or
+NO_TARGET_SPECIFICATION based on whether a SpecificationTarget is set.
+
+**ReportExporterService** — throws if history is empty, otherwise builds CSV
+or TXT content from session history records.
+
+---
+
+## 6. KEY MIGRATIONS
+
+```php
+// test_sessions
+$table->uuid('session_id')->primary();
+$table->foreignUuid('user_id')->constrained();
+$table->boolean('is_active')->default(true);
+$table->timestamps();
+
+// test_parameters
+$table->uuid('param_id')->primary();
+$table->foreignUuid('session_id')->constrained('test_sessions', 'session_id');
+$table->string('sample_name', 150);
+$table->decimal('test_area_cm2', 10, 4);
+$table->decimal('pressure_pa', 10, 4);
+$table->decimal('airflow_rate', 10, 4);
+$table->enum('airflow_unit', ['mm_per_s', 'l_per_min', 'ml_per_s']);
+$table->decimal('airflow_converted_mls', 10, 4);
+$table->timestamps();
+
+// fabric_classifications (seeded)
+$table->id('classification_id');
+$table->enum('label', ['very_dense','dense','medium','open','very_open'])->unique();
+$table->decimal('ap_range_min', 10, 2);
+$table->decimal('ap_range_max', 10, 2);
+
+// test_results
+$table->uuid('result_id')->primary();
+$table->foreignUuid('param_id')->constrained('test_parameters', 'param_id');
+$table->foreignUuid('session_id')->constrained('test_sessions', 'session_id');
+$table->decimal('ap_value_mms', 10, 2);
+$table->text('formula_substitution');
+$table->foreignId('classification_id')->constrained('fabric_classifications', 'classification_id');
+$table->timestamp('calculated_at')->useCurrent();
+
+// pass_fail_evaluations
+$table->uuid('evaluation_id')->primary();
+$table->foreignUuid('result_id')->constrained('test_results', 'result_id');
+$table->foreignUuid('spec_id')->nullable()->constrained('specification_targets', 'spec_id');
+$table->enum('status', ['PASS','FAIL','NO_TARGET_SPECIFICATION']);
+$table->boolean('is_locked')->default(true);
+
+// test_histories
+$table->uuid('history_id')->primary();
+$table->foreignUuid('session_id')->constrained('test_sessions', 'session_id');
+$table->foreignUuid('result_id')->constrained('test_results', 'result_id');
+$table->integer('sequence_no');
+$table->boolean('is_deleted')->default(false);
+$table->timestamp('recorded_at')->useCurrent();
+$table->index(['session_id', 'sequence_no']);
+```
+
+### Seeder
+
+```php
+// FabricClassificationSeeder.php
+DB::table('fabric_classifications')->insert([
+    ['label' => 'very_dense', 'ap_range_min' => 0.00,   'ap_range_max' => 20.00  ],
+    ['label' => 'dense',      'ap_range_min' => 20.01,  'ap_range_max' => 80.00  ],
+    ['label' => 'medium',     'ap_range_min' => 80.01,  'ap_range_max' => 200.00 ],
+    ['label' => 'open',       'ap_range_min' => 200.01, 'ap_range_max' => 500.00 ],
+    ['label' => 'very_open',  'ap_range_min' => 500.01, 'ap_range_max' => 999999 ],
+]);
+```
+
+---
+
+## 7. DOCKER (Database Only)
+
+For local development, only the database runs in Docker. The Laravel app runs
+normally via `php artisan serve`.
+
+### docker-compose.yml
+
+```yaml
+version: "3.9"
+
 services:
   db:
-    image: postgres:15-alpine
-    container_name: techpack_db
-    restart: always
-    environment:
-      POSTGRES_DB: techpack_system
-      POSTGRES_USER: sail
-      POSTGRES_PASSWORD: password
+    image: mysql:8.0
+    container_name: ap_test_db
+    restart: unless-stopped
     ports:
-      - "5432:5432"
+      - "3306:3306"
+    environment:
+      MYSQL_DATABASE: ap_test_db
+      MYSQL_USER: ap_user
+      MYSQL_PASSWORD: secret
+      MYSQL_ROOT_PASSWORD: root_secret
     volumes:
-      - db_data:/var/lib/postgresql/data
+      - ap_test_db_data:/var/lib/mysql
 
 volumes:
-  db_data:
-2.2 SQL Table Structures (PostgreSQL)
-SQL
-TABLE tech_packs (
-id           UUID          PK,
-title        VARCHAR(255)  NOT NULL,
-status       VARCHAR(20)   NOT NULL DEFAULT 'DRAFT',
-created_at   TIMESTAMP     NOT NULL DEFAULT NOW()
-)
+  ap_test_db_data:
+    driver: local
+```
 
-TABLE designs (
-id            UUID          PK,
-tech_pack_id  UUID          FK(tech_packs.id) NOT NULL UNIQUE,
-description   TEXT,
-file_url      VARCHAR(500),
-created_at    TIMESTAMP     NOT NULL DEFAULT NOW()
-)
+### .env (DB section)
 
-TABLE measurements (
-id            UUID          PK,
-tech_pack_id  UUID          FK(tech_packs.id) NOT NULL,
-size_label    VARCHAR(10)   NOT NULL,
-chest         DECIMAL(6,2),
-waist         DECIMAL(6,2),
-hip           DECIMAL(6,2),
-unit          VARCHAR(10)   DEFAULT 'cm',
-created_at    TIMESTAMP     NOT NULL DEFAULT NOW()
-)
+```env
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_PORT=3306
+DB_DATABASE=ap_test_db
+DB_USERNAME=ap_user
+DB_PASSWORD=secret
+```
 
-TABLE bom_items (
-id             UUID           PK,
-tech_pack_id   UUID           FK(tech_packs.id) NOT NULL,
-item_code      VARCHAR(100)   NOT NULL,
-material_name  VARCHAR(255)   NOT NULL,
-quantity       DECIMAL(10,3)  NOT NULL,
-unit           VARCHAR(20)    NOT NULL,
-created_at     TIMESTAMP      NOT NULL DEFAULT NOW()
-)
+### Dev Setup
 
-TABLE samples (
-id            UUID          PK,
-vendor_id     UUID          FK(vendors.id) NOT NULL,
-tech_pack_id  UUID          FK(tech_packs.id) NOT NULL,
-status        VARCHAR(20)   NOT NULL DEFAULT 'PENDING',
-created_at    TIMESTAMP     NOT NULL DEFAULT NOW()
-)
-3. Logic & Implementation Layer
-3.1 Model Definition (using HasUuids)
-PHP
-namespace App\Models;
+```bash
+# Start the database
+docker compose up -d
 
-use Illuminate\Database\Eloquent\Concerns\HasUuids;
-use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\HasOne;
-
-class TechPack extends Model
-{
-    use HasUuids; // Enables UUID auto-generation
-
-    protected $casts = [
-        'created_at' => 'datetime',
-    ];
-
-    public function design(): HasOne { return $this->hasOne(Design::class); }
-    public function measurements(): HasMany { return $this->hasMany(Measurement::class); }
-    public function bomItems(): HasMany { return $this->hasMany(BOM::class); }
-}
-
-3.2 Service Layer Logic (Handling F2 Failure Flow)
-PHP
-namespace App\Services;
-
-use App\Models\TechPack;
-
-class TechPackService
-{
-    public function getDetailsForVendor(string $uuid): array
-    {
-        $techPack = TechPack::with(['design', 'measurements', 'bomItems'])
-            ->findOrFail($uuid); // Triggers F1 (404) if missing
-
-        $isFinalized = in_array($techPack->status, ['AVAILABLE', 'FINALIZED']);
-
-        return [
-            'techPack'    => $techPack,
-            'isFinalized' => $isFinalized,
-            'warning'     => !$isFinalized ? "Tech Pack is not finalized." : null,
-        ];
-    }
-}
-
-
-4. Testing Strategy
-Tests are mapped 1:1 to the Acceptance Criteria (AC) and Sequence Flows defined in the town hall documentation.
-4.1 Feature Test: Vendor View Scenarios
-PHP
-namespace Tests\Feature\Vendor;
-
-use App\Models\TechPack;
-use Tests\TestCase;
-
-class ViewTechPackTest extends TestCase
-{
-    /** @test */
-    public function ac1_vendor_sees_full_details_when_finalized()
-    {
-        $techPack = TechPack::factory()->create(['status' => 'FINALIZED']);
-        
-        $response = $this->actingAs($this->vendor)
-                         ->get("/vendor/tech-packs/{$techPack->id}");
-
-        $response->assertStatus(200);
-        $response->assertDontSee("Tech Pack is not finalized.");
-    }
-
-    /** @test */
-    public function f2_vendor_sees_warning_banner_when_draft()
-    {
-        $techPack = TechPack::factory()->create(['status' => 'DRAFT']);
-        
-        $response = $this->actingAs($this->vendor)
-                         ->get("/vendor/tech-packs/{$techPack->id}");
-
-        $response->assertStatus(200);
-        $response->assertSee("Tech Pack is not finalized.");
-    }
-}
-
-5. MAIN FLOW
-
-Vendor → System: Request TechPack page (tech_pack_id)
-
-System → TechPackService: Fetch TechPack record with relations (Design, Measurement, BOM)
-
-TechPackService → System: Return TechPack data
-
-System: Validate TechPack.status is AVAILABLE or FINALIZED
-
-System → Vendor: Render full technical details and product requirements
-
-6. FAILURE / EDGE FLOW
-F1. TechPack not found → System returns 404 NOT FOUND
-F2. TechPack.status is DRAFT or INCOMPLETE → System renders 200 with Warning Banner: "Tech Pack is not finalized"
-F3. Missing specific detail records → System renders empty state for the affected section (Design/Measurement/BOM)
-
-
-7. Final Checklist for PR Review
-[ ] UUIDs: All primary and foreign keys use the UUID type.
-[ ] Validation: TechPackService correctly distinguishes between FINALIZED and DRAFT statuses.
-[ ] Precision: Measurements use DECIMAL(6,2) and BOM quantities use DECIMAL(10,3) for garment accuracy.
-[ ] UI Feedback: Warning banner is implemented for F2 scenarios.
-[ ] Clean Code: Controllers remain thin by delegating data resolution to the Service or Action classes.
+# Install dependencies and run the app normally
+composer install
+cp .env.example .env
+php artisan key:generate
+php artisan migrate
+php artisan db:seed --class=FabricClassificationSeeder
+php artisan serve
+```
