@@ -16,7 +16,11 @@ class StoreSpecificationRequest extends FormRequest
         return [
             'spec_min' => ['nullable', 'numeric', 'gt:0'],
             'spec_max' => ['nullable', 'numeric', 'gt:spec_min'],
-            'set_by' => ['required', 'uuid', 'exists:users,user_id'],
+            'set_by' => [
+                'required',
+                'uuid',
+                \Illuminate\Validation\Rule::exists('users', 'user_id')->where('role', 'lab_manager'),
+            ],
         ];
     }
 }

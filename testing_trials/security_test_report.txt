@@ -1,0 +1,6 @@
+=== SECURITY/RBAC TESTING REPORT ===
+Timestamp: 2026-06-29 18:27:15
+====================================
+
+SEC-01 | Blokir QC Technician | PASS | Diblokir dengan error: Validation error: The selected set by is invalid.
+SEC-02 | Akses Lab Manager | PASS | Evaluasi disimpan dengan badge: PASS
